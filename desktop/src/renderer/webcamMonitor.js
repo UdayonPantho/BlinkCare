@@ -1,10 +1,14 @@
 /**
  * Privacy-first on-device webcam viewing distance monitor using bundled MediaPipe
- * FaceLandmarker WASM (runs 100% offline inside Electron renderer).
+ * FaceLandmarker WASM loaded over BlinkCare's custom secure protocol (`blinkcare://`).
+ * Draws each webcam frame onto an offscreen canvas for reliable Windows DirectShow /
+ * MediaFoundation compatibility across all laptop & USB webcams.
  */
 class DesktopWebcamMonitor {
   constructor(videoEl) {
     this.videoEl = videoEl;
+    this.offscreenCanvas = document.createElement('canvas');
+    this.offscreenCtx = this.offscreenCanvas.getContext('2d', { willReadFrequently: true });
     this.landmarker = null;
     this.initPromise = null;
     this.timerId = null;
@@ -25,15 +29,23 @@ class DesktopWebcamMonitor {
       const paths = await window.blinkCare.getMediaPipePaths();
       const vision = await import(paths.bundleUrl);
       const fileset = await vision.FilesetResolver.forVisionTasks(paths.wasmDirUrl);
+
+      // Fetch model bytes explicitly via our secure protocol and pass as Uint8Array buffer
+      const modelResp = await fetch(paths.modelUrl);
+      if (!modelResp.ok) {
+        throw new Error(`Model load HTTP ${modelResp.status}`);
+      }
+      const modelBuffer = new Uint8Array(await modelResp.arrayBuffer());
+
       this.landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
         baseOptions: {
-          modelAssetPath: paths.modelUrl,
+          modelAssetBuffer: modelBuffer,
           delegate: 'CPU'
         },
         runningMode: 'IMAGE',
         numFaces: 1,
-        minFaceDetectionConfidence: 0.45,
-        minFacePresenceConfidence: 0.45
+        minFaceDetectionConfidence: 0.4,
+        minFacePresenceConfidence: 0.4
       });
       return this.landmarker;
     })();
@@ -72,8 +84,7 @@ class DesktopWebcamMonitor {
       this.stopLoop();
       const ms = Math.max(2, settings.distanceCheckIntervalSeconds || 3) * 1000;
       this.timerId = setInterval(() => this.sampleOnce(), ms);
-      // Take an initial check quickly
-      setTimeout(() => this.sampleOnce(), 600);
+      setTimeout(() => this.sampleOnce(), 700);
     }
   }
 
@@ -98,7 +109,13 @@ class DesktopWebcamMonitor {
     }
   }
 
-  async _acquireVideoFrame() {
+  async _acquireVideoCanvas() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const err = new Error('Camera API unavailable');
+      err.name = 'NotSupportedError';
+      throw err;
+    }
+
     let stream = this.activeStream;
     const needsFreshStream =
       !stream || stream.getVideoTracks().every((t) => t.readyState !== 'live');
@@ -115,38 +132,42 @@ class DesktopWebcamMonitor {
       this.activeStream = stream;
       this.videoEl.srcObject = stream;
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Webcam warmup timeout')), 3000);
+        const timer = setTimeout(() => reject(new Error('Webcam warmup timeout')), 3500);
         const onReady = () => {
           clearTimeout(timer);
           resolve();
         };
-        if (this.videoEl.readyState >= 2) {
+        if (this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0) {
           onReady();
         } else {
           this.videoEl.addEventListener('loadeddata', onReady, { once: true });
         }
       });
       await this.videoEl.play().catch(() => {});
-      // Let auto-exposure settle briefly on fresh open
-      await new Promise((r) => setTimeout(r, 420));
+      // Let Windows webcam auto-exposure warm up briefly on fresh open
+      await new Promise((r) => setTimeout(r, 450));
     }
 
-    return {
-      width: this.videoEl.videoWidth || 640,
-      height: this.videoEl.videoHeight || 480
-    };
+    const width = this.videoEl.videoWidth || 640;
+    const height = this.videoEl.videoHeight || 480;
+    if (this.offscreenCanvas.width !== width || this.offscreenCanvas.height !== height) {
+      this.offscreenCanvas.width = width;
+      this.offscreenCanvas.height = height;
+    }
+    this.offscreenCtx.drawImage(this.videoEl, 0, 0, width, height);
+    return { canvas: this.offscreenCanvas, width, height };
   }
 
   _computeInchesFromLandmarks(landmarks, width, height) {
     // MediaPipe iris centers: 468 (right iris), 473 (left iris); eye outer corners fallback: 33 & 263
     let p1 = landmarks[468];
     let p2 = landmarks[473];
-    let realMm = 63.0; // Average inter-pupillary distance (IPD)
+    let realMm = 63.0;
 
     if (!p1 || !p2) {
       p1 = landmarks[33];
       p2 = landmarks[263];
-      realMm = 92.0; // Average outer eye-corner span
+      realMm = 92.0;
     }
     if (!p1 || !p2) return null;
 
@@ -181,23 +202,22 @@ class DesktopWebcamMonitor {
     }
 
     const now = Date.now();
-    // 5s watchdog prevents any stale lock
-    if (this.sampleInProgress && now - this.sampleStartedAt < 5000) return;
+    if (this.sampleInProgress && now - this.sampleStartedAt < 6000) return;
 
     this.sampleInProgress = true;
     this.sampleStartedAt = now;
 
     try {
       const landmarker = await this.ensureLandmarker();
-      const { width, height } = await this._acquireVideoFrame();
-      const result = landmarker.detect(this.videoEl);
+      const { canvas, width, height } = await this._acquireVideoCanvas();
+      const result = landmarker.detect(canvas);
       const face = result?.faceLandmarks?.[0];
 
       if (!face) {
         window.blinkCare.reportDistanceSample({
           error: true,
           isNoFaceDetected: true,
-          statusDetail: 'No face in webcam view'
+          statusDetail: 'No face detected · look toward webcam'
         });
       } else {
         const inches = this._computeInchesFromLandmarks(face, width, height);
@@ -213,16 +233,20 @@ class DesktopWebcamMonitor {
       }
     } catch (err) {
       const name = err?.name || '';
+      const msg = err?.message || String(err || 'Unknown error');
       const busy = name === 'NotReadableError' || name === 'TrackStartError';
-      const denied = name === 'NotAllowedError' || name === 'NotFoundError';
+      const denied = name === 'NotAllowedError' || name === 'PermissionDeniedError';
+      const notFound = name === 'NotFoundError' || name === 'DevicesNotFoundError';
       window.blinkCare.reportDistanceSample({
         error: true,
         isCameraBusy: busy,
         statusDetail: denied
-          ? 'No webcam available or permission blocked'
-          : busy
-            ? 'Webcam in use by another app · retrying automatically'
-            : 'Initializing on-device distance detector...'
+          ? 'Camera blocked — allow desktop camera access in Windows Privacy Settings'
+          : notFound
+            ? 'No webcam detected on this PC'
+            : busy
+              ? 'Webcam in use by another app · retrying automatically'
+              : `Distance detector error: ${msg.slice(0, 70)}`
       });
     } finally {
       if (this.settings?.releaseWebcamBetweenChecks) {

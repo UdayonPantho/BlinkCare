@@ -5,16 +5,30 @@ const {
   Menu,
   Notification,
   powerMonitor,
+  protocol,
   screen,
   session,
   Tray
 } = require('electron');
+const fs = require('fs');
 const path = require('path');
-const { pathToFileURL } = require('url');
 const { BlinkStore } = require('./core/store');
 const { DesktopTimerEngine, PAUSE_REASONS } = require('./core/timerEngine');
 const { TOTAL_BLINKS_LOGGED } = require('./core/breakPlan');
 const { DistanceAlertTracker } = require('./core/distanceMath');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'blinkcare',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
+  }
+]);
 
 const IDLE_THRESHOLD_SECONDS = 45;
 
@@ -54,16 +68,83 @@ function getAssetsDir() {
   return path.join(__dirname, '..', 'assets');
 }
 
-function getMediaPipePaths() {
-  const baseDir = app.isPackaged
+function getMediaPipeBaseDir() {
+  return app.isPackaged
     ? path.join(process.resourcesPath, 'mediapipe')
     : path.join(__dirname, '..', 'assets', 'mediapipe');
+}
 
+function getMediaPipePaths() {
   return {
-    bundleUrl: pathToFileURL(path.join(baseDir, 'vision_bundle.mjs')).href,
-    wasmDirUrl: pathToFileURL(path.join(baseDir, 'wasm')).href,
-    modelUrl: pathToFileURL(path.join(baseDir, 'face_landmarker.task')).href
+    bundleUrl: 'blinkcare://mediapipe/vision_bundle.mjs',
+    wasmDirUrl: 'blinkcare://mediapipe/wasm',
+    modelUrl: 'blinkcare://mediapipe/face_landmarker.task'
   };
+}
+
+function mimeTypeFor(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.html':
+      return 'text/html; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'application/javascript; charset=utf-8';
+    case '.wasm':
+      return 'application/wasm';
+    case '.json':
+      return 'application/json; charset=utf-8';
+    case '.png':
+      return 'image/png';
+    case '.ico':
+      return 'image/x-icon';
+    case '.task':
+      return 'application/octet-stream';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function registerBlinkCareProtocol() {
+  protocol.handle('blinkcare', (request) => {
+    try {
+      const url = new URL(request.url);
+      const host = url.hostname;
+      const relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+
+      let baseDir;
+      if (host === 'app') {
+        baseDir = path.join(__dirname, 'renderer');
+      } else if (host === 'mediapipe') {
+        baseDir = getMediaPipeBaseDir();
+      } else {
+        return new Response('Not found', { status: 404 });
+      }
+
+      const fullPath = path.resolve(baseDir, relPath);
+      const normalizedBase = path.resolve(baseDir);
+      if (!fullPath.startsWith(normalizedBase + path.sep) && fullPath !== normalizedBase) {
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        return new Response('Not found', { status: 404 });
+      }
+
+      const data = fs.readFileSync(fullPath);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': mimeTypeFor(fullPath),
+          'Access-Control-Allow-Origin': '*'
+        }
+      });
+    } catch (err) {
+      return new Response(`Internal error: ${err.message}`, { status: 500 });
+    }
+  });
 }
 
 function formatCompact(sec) {
@@ -158,7 +239,7 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.loadURL('blinkcare://app/index.html');
 
   mainWindow.on('close', (event) => {
     if (!isQuitting) {
@@ -661,9 +742,15 @@ function registerIpcHandlers() {
 }
 
 app.whenReady().then(() => {
+  registerBlinkCareProtocol();
+
   // Automatically allow webcam access inside BlinkCare's local renderer
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+    if (permission === 'media' || permission === 'camera') return true;
+    return false;
+  });
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media') {
+    if (permission === 'media' || permission === 'camera') {
       callback(true);
     } else {
       callback(false);

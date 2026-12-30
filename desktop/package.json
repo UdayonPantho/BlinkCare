@@ -1,6 +1,6 @@
 {
   "name": "blinkcare-desktop",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "BlinkCare Desktop — Active screen-time blink reminder (60s 4-stage break) & 20-inch webcam viewing distance guard for Windows",
   "main": "src/main.js",
   "author": "UdayonPantho",

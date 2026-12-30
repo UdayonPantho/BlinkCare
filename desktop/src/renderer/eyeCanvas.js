@@ -1,24 +1,27 @@
 /**
- * Renders the animated BlinkCare eye on an HTML5 Canvas supporting all 4 break stages:
- * - Slow blinks (openness 1 -> 0 -> 1)
- * - Squeeze blinks (squeezeAmount 0 -> 1 adds soft corner tension arcs)
- * - Far focus (showHorizonRings + horizonPulse expanding 20 ft focal rings)
- * - Eye circles (showOrbitGuide + gazeX/gazeY moving iris and orbital guide dot)
+ * Renders the animated BlinkCare eye on an HTML5 Canvas with fixed logical CSS size
+ * so Windows 125%/150% DPI scaling NEVER causes feedback-loop canvas growth.
  */
 window.drawBlinkEye = function drawBlinkEye(canvas, opts = {}) {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const cssW = canvas.clientWidth || canvas.width || 220;
-  const cssH = canvas.clientHeight || canvas.height || 220;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const cssW = opts.size || Number(canvas.dataset.size) || 220;
+  const cssH = cssW;
 
-  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
+  // Lock CSS dimensions explicitly so setting backing-store width/height never changes layout size
+  if (canvas.style.width !== `${cssW}px`) canvas.style.width = `${cssW}px`;
+  if (canvas.style.height !== `${cssH}px`) canvas.style.height = `${cssH}px`;
+
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
 
   ctx.save();
-  ctx.scale(dpr, dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
   const style = getComputedStyle(document.documentElement);
