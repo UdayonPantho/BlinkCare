@@ -76,6 +76,7 @@ class BlinkMonitorService : Service() {
                         BlinkNotificationHelper.cancelReminderNotification(this@BlinkMonitorService)
                     }
                     syncDistanceMonitorState()
+                    secondsSinceDistanceCheck = (settings.distanceCheckIntervalSeconds - 1).coerceAtLeast(0)
                     startTickerIfNeeded()
                     publishStateAndNotification(forceNotification = true)
                 }
@@ -319,7 +320,7 @@ class BlinkMonitorService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             }
 
-            if (!isForegroundStarted || (allowCameraTypeUpgrade && desiredTypes != activeForegroundTypes)) {
+            if (!isForegroundStarted || allowCameraTypeUpgrade || desiredTypes != activeForegroundTypes) {
                 runCatching {
                     startForeground(
                         BlinkNotificationHelper.NOTIFICATION_ID_MONITOR,

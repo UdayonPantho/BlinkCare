@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Groups
@@ -81,9 +82,11 @@ fun DashboardScreen(
     needsNotificationPermission: Boolean,
     needsOverlayPermission: Boolean,
     needsCameraPermission: Boolean,
+    needsBatteryExemption: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onRequestCameraPermission: () -> Unit,
+    onRequestBatteryExemption: () -> Unit,
     onStartTracking: () -> Unit,
     onStopTracking: () -> Unit,
     onTogglePause: () -> Unit,
@@ -203,6 +206,17 @@ fun DashboardScreen(
                 description = "Uses momentary on-device front-camera checks (no photos saved) to keep your phone ${settings.minDistanceInches}+ inches away.",
                 buttonLabel = "Allow",
                 onClick = onRequestCameraPermission
+            )
+        }
+
+        // Battery optimization exemption helper so Android never stops background monitoring
+        if (needsBatteryExemption) {
+            PermissionHelperCard(
+                icon = Icons.Rounded.BatteryChargingFull,
+                title = "Keep Running in Background",
+                description = "Prevents Android from stopping the 20-inch distance monitor when using other apps.",
+                buttonLabel = "Allow",
+                onClick = onRequestBatteryExemption
             )
         }
 

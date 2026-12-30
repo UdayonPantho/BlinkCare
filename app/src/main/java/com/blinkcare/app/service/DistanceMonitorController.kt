@@ -35,19 +35,20 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
- * Reliable, battery-friendly on-device viewing distance monitor.
+ * Reliable, deadlock-free on-device viewing distance monitor.
  *
- * Improvements in v1.3:
- * - Waits for front-camera Auto-Exposure (AE) convergence (or >= 450 ms) before analyzing,
- *   avoiding dark initial frames that previously caused missed face detections.
- * - Dynamically adjusts ML Kit image rotation for portrait and landscape orientations.
- * - Uses Camera2 LENS_INTRINSIC_CALIBRATION when available and selects a 4:3 capture size
- *   matching the sensor's native aspect ratio for accurate inch measurements.
- * - Triggers recurring distance nudges every 12s while still too close, and immediately
- *   alerts again every time the user moves back and leans closer than the target distance.
+ * Key stability fixes in v1.3.2:
+ * - Tracks active CameraDevice / CameraCaptureSession / ImageReader at instance level so
+ *   pausing or screen-off cleanly closes in-flight captures and ALWAYS resets `sampleInProgress`.
+ * - Keeps the dedicated camera HandlerThread alive until `release()` so `stop()`/`start()`
+ *   transitions on screen-off/screen-on never drop cleanup callbacks or deadlock.
+ * - Includes a 5-second stall watchdog inside `sampleOnce()` so a dropped OEM camera callback
+ *   can never permanently halt background distance checks.
+ * - Automatically recovers after another app (Camera, WhatsApp, Instagram) releases the camera.
  */
 class DistanceMonitorController(
     private val context: Context,
@@ -74,8 +75,14 @@ class DistanceMonitorController(
             .build()
     )
 
+    private val resourceLock = Any()
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
+
+    private var activeDevice: CameraDevice? = null
+    private var activeSession: CameraCaptureSession? = null
+    private var activeImageReader: ImageReader? = null
+    private var activeTimeoutRunnable: Runnable? = null
 
     private var frontCameraId: String? = null
     private var focalLengthMm: Float = 2.7f
@@ -87,6 +94,10 @@ class DistanceMonitorController(
     private var captureSize: Size = Size(640, 480)
 
     private val sampleInProgress = AtomicBoolean(false)
+    private val sampleStartedAtMs = AtomicLong(0L)
+    private val sampleGeneration = AtomicLong(0L)
+
+    @Volatile
     private var isActive = false
     private var proximityNear = false
     private var currentMinTargetInches = 20
@@ -95,6 +106,7 @@ class DistanceMonitorController(
 
     init {
         discoverFrontCameraSpecs()
+        ensureCameraThread()
     }
 
     fun hasCameraPermission(): Boolean {
@@ -107,9 +119,9 @@ class DistanceMonitorController(
     fun start(minTargetInches: Int, calibrationOffsetInches: Int) {
         currentMinTargetInches = minTargetInches
         currentCalibrationOffsetInches = calibrationOffsetInches
+        ensureCameraThread()
         if (isActive) return
         isActive = true
-        ensureCameraThread()
         proximitySensor?.let { sensor ->
             runCatching {
                 sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
@@ -122,9 +134,11 @@ class DistanceMonitorController(
         isActive = false
         proximityNear = false
         runCatching { sensorManager.unregisterListener(this) }
+        // Invalidate any in-flight sample and forcibly close camera resources so we NEVER deadlock
+        sampleGeneration.incrementAndGet()
+        forceCloseActiveCapture()
         alertTracker.reset()
         lastDistanceInches = null
-        stopCameraThread()
         onStateUpdated(
             DistanceUiState(
                 isMonitoringActive = false,
@@ -166,8 +180,16 @@ class DistanceMonitorController(
             return
         }
 
+        // Stall watchdog: if a previous capture somehow hung > 5s, force-reset and recover cleanly
+        if (sampleInProgress.get() && (nowMs - sampleStartedAtMs.get()) > STALL_WATCHDOG_MS) {
+            sampleGeneration.incrementAndGet()
+            forceCloseActiveCapture()
+        }
+
         val camId = frontCameraId ?: discoverFrontCameraSpecs() ?: return
         if (!sampleInProgress.compareAndSet(false, true)) return
+        sampleStartedAtMs.set(nowMs)
+        val gen = sampleGeneration.incrementAndGet()
 
         ensureCameraThread()
         val handler = cameraHandler ?: run {
@@ -176,12 +198,17 @@ class DistanceMonitorController(
         }
 
         handler.post {
-            captureSingleFrame(camId, handler)
+            if (!isActive || sampleGeneration.get() != gen) {
+                sampleInProgress.set(false)
+                return@post
+            }
+            captureSingleFrame(camId, handler, gen)
         }
     }
 
     fun release() {
         stop()
+        stopCameraThread()
         runCatching { detector.close() }
     }
 
@@ -207,15 +234,16 @@ class DistanceMonitorController(
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     @SuppressLint("MissingPermission")
-    private fun captureSingleFrame(cameraId: String, handler: Handler) {
-        var activeDevice: CameraDevice? = null
-        var activeSession: CameraCaptureSession? = null
+    private fun captureSingleFrame(cameraId: String, handler: Handler, gen: Long) {
         val imageReader = ImageReader.newInstance(
             captureSize.width,
             captureSize.height,
             ImageFormat.YUV_420_888,
             2
         )
+        synchronized(resourceLock) {
+            activeImageReader = imageReader
+        }
 
         val finished = AtomicBoolean(false)
         val analyzing = AtomicBoolean(false)
@@ -223,44 +251,52 @@ class DistanceMonitorController(
         val frameCounter = AtomicInteger(0)
         val captureStartMs = SystemClock.elapsedRealtime()
 
-        fun cleanup() {
+        fun cleanupIfCurrent() {
             if (!finished.compareAndSet(false, true)) return
-            runCatching { activeSession?.close() }
-            runCatching { activeDevice?.close() }
-            runCatching { imageReader.close() }
-            sampleInProgress.set(false)
+            if (sampleGeneration.get() == gen) {
+                forceCloseActiveCapture()
+            } else {
+                runCatching { imageReader.close() }
+            }
         }
 
-        // Safety timeout so camera is NEVER held open longer than 3.0s
         val timeoutRunnable = Runnable {
-            cleanup()
+            cleanupIfCurrent()
         }
-        handler.postDelayed(timeoutRunnable, 3000L)
+        synchronized(resourceLock) {
+            activeTimeoutRunnable = timeoutRunnable
+        }
+        handler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS)
 
         imageReader.setOnImageAvailableListener({ reader ->
             val image = runCatching { reader.acquireLatestImage() }.getOrNull()
                 ?: return@setOnImageAvailableListener
+
+            if (!isActive || sampleGeneration.get() != gen || finished.get()) {
+                image.close()
+                return@setOnImageAvailableListener
+            }
 
             val count = frameCounter.incrementAndGet()
             val elapsedMs = SystemClock.elapsedRealtime() - captureStartMs
             val exposureConverged = aeReady.get() && count >= 3
             val warmEnough = count >= 5 && elapsedMs >= 450L
 
-            if ((!exposureConverged && !warmEnough) || finished.get() || !analyzing.compareAndSet(false, true)) {
+            if ((!exposureConverged && !warmEnough) || !analyzing.compareAndSet(false, true)) {
                 image.close()
                 return@setOnImageAvailableListener
             }
 
-            // Immediately stop repeating preview frames once we have our exposed frame
-            runCatching { activeSession?.stopRepeating() }
+            synchronized(resourceLock) {
+                runCatching { activeSession?.stopRepeating() }
+            }
 
             val rotationDegrees = computeFrontCameraRotationDegrees()
             val inputImage = try {
                 InputImage.fromMediaImage(image, rotationDegrees)
             } catch (_: Throwable) {
                 image.close()
-                handler.removeCallbacks(timeoutRunnable)
-                cleanup()
+                cleanupIfCurrent()
                 return@setOnImageAvailableListener
             }
 
@@ -278,6 +314,7 @@ class DistanceMonitorController(
 
             detector.process(inputImage)
                 .addOnSuccessListener { faces ->
+                    if (!isActive || sampleGeneration.get() != gen) return@addOnSuccessListener
                     val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                     if (primaryFace == null || focalLengthPx == null) {
                         emitState(
@@ -332,9 +369,8 @@ class DistanceMonitorController(
                     }
                 }
                 .addOnCompleteListener {
-                    image.close()
-                    handler.removeCallbacks(timeoutRunnable)
-                    cleanup()
+                    runCatching { image.close() }
+                    cleanupIfCurrent()
                 }
         }, handler)
 
@@ -358,10 +394,13 @@ class DistanceMonitorController(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        activeDevice = camera
-                        if (finished.get()) {
-                            cleanup()
+                        if (!isActive || sampleGeneration.get() != gen || finished.get()) {
+                            runCatching { camera.close() }
+                            cleanupIfCurrent()
                             return
+                        }
+                        synchronized(resourceLock) {
+                            activeDevice = camera
                         }
                         try {
                             @Suppress("DEPRECATION")
@@ -369,10 +408,13 @@ class DistanceMonitorController(
                                 listOf(imageReader.surface),
                                 object : CameraCaptureSession.StateCallback() {
                                     override fun onConfigured(session: CameraCaptureSession) {
-                                        activeSession = session
-                                        if (finished.get()) {
-                                            cleanup()
+                                        if (!isActive || sampleGeneration.get() != gen || finished.get()) {
+                                            runCatching { session.close() }
+                                            cleanupIfCurrent()
                                             return
+                                        }
+                                        synchronized(resourceLock) {
+                                            activeSession = session
                                         }
                                         runCatching {
                                             val request = camera.createCaptureRequest(
@@ -390,63 +432,90 @@ class DistanceMonitorController(
                                             }.build()
                                             session.setRepeatingRequest(request, captureCallback, handler)
                                         }.onFailure {
-                                            handler.removeCallbacks(timeoutRunnable)
-                                            cleanup()
+                                            cleanupIfCurrent()
                                         }
                                     }
 
                                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                                        handler.removeCallbacks(timeoutRunnable)
-                                        cleanup()
+                                        cleanupIfCurrent()
                                     }
                                 },
                                 handler
                             )
                         } catch (_: Throwable) {
-                            handler.removeCallbacks(timeoutRunnable)
-                            cleanup()
+                            cleanupIfCurrent()
                         }
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        emitState(
-                            isCameraBusy = true,
-                            isNoFaceDetected = false,
-                            shouldNudgeNow = false,
-                            statusDetail = "Camera in use by another app"
-                        )
-                        handler.removeCallbacks(timeoutRunnable)
-                        cleanup()
+                        runCatching { camera.close() }
+                        if (isActive && sampleGeneration.get() == gen) {
+                            emitState(
+                                isCameraBusy = true,
+                                isNoFaceDetected = false,
+                                shouldNudgeNow = false,
+                                statusDetail = "Camera in use by another app · retrying automatically"
+                            )
+                        }
+                        cleanupIfCurrent()
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
-                        val reason = when (error) {
-                            ERROR_CAMERA_IN_USE, ERROR_MAX_CAMERAS_IN_USE -> "Camera in use by another app"
-                            ERROR_CAMERA_DISABLED -> "Open BlinkCare once to refresh camera access"
-                            else -> "Camera temporarily unavailable"
+                        runCatching { camera.close() }
+                        if (isActive && sampleGeneration.get() == gen) {
+                            val reason = when (error) {
+                                ERROR_CAMERA_IN_USE, ERROR_MAX_CAMERAS_IN_USE ->
+                                    "Camera in use by another app · retrying automatically"
+                                ERROR_CAMERA_DISABLED ->
+                                    "Open BlinkCare once to refresh background camera access"
+                                else ->
+                                    "Camera temporarily unavailable · retrying automatically"
+                            }
+                            emitState(
+                                isCameraBusy = true,
+                                isNoFaceDetected = false,
+                                shouldNudgeNow = false,
+                                statusDetail = reason
+                            )
                         }
-                        emitState(
-                            isCameraBusy = true,
-                            isNoFaceDetected = false,
-                            shouldNudgeNow = false,
-                            statusDetail = reason
-                        )
-                        handler.removeCallbacks(timeoutRunnable)
-                        cleanup()
+                        cleanupIfCurrent()
                     }
                 },
                 handler
             )
         } catch (_: Throwable) {
-            emitState(
-                isCameraBusy = true,
-                isNoFaceDetected = false,
-                shouldNudgeNow = false,
-                statusDetail = "Camera busy"
-            )
-            handler.removeCallbacks(timeoutRunnable)
-            cleanup()
+            if (isActive && sampleGeneration.get() == gen) {
+                emitState(
+                    isCameraBusy = true,
+                    isNoFaceDetected = false,
+                    shouldNudgeNow = false,
+                    statusDetail = "Camera busy · retrying automatically"
+                )
+            }
+            cleanupIfCurrent()
         }
+    }
+
+    private fun forceCloseActiveCapture() {
+        val timeout: Runnable?
+        val session: CameraCaptureSession?
+        val device: CameraDevice?
+        val reader: ImageReader?
+        synchronized(resourceLock) {
+            timeout = activeTimeoutRunnable
+            activeTimeoutRunnable = null
+            session = activeSession
+            activeSession = null
+            device = activeDevice
+            activeDevice = null
+            reader = activeImageReader
+            activeImageReader = null
+        }
+        timeout?.let { cameraHandler?.removeCallbacks(it) }
+        runCatching { session?.close() }
+        runCatching { device?.close() }
+        runCatching { reader?.close() }
+        sampleInProgress.set(false)
     }
 
     private fun computeFrontCameraRotationDegrees(): Int {
@@ -495,7 +564,6 @@ class DistanceMonitorController(
                     val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)
                     if (!sizes.isNullOrEmpty()) {
-                        // Prefer ~640x480 matching the sensor's native aspect ratio (usually 4:3)
                         captureSize = sizes
                             .filter { it.width in 320..1024 && it.height in 240..768 }
                             .minByOrNull { s ->
@@ -538,7 +606,7 @@ class DistanceMonitorController(
     }
 
     private fun ensureCameraThread() {
-        if (cameraThread?.isAlive == true) return
+        if (cameraThread?.isAlive == true && cameraHandler != null) return
         val thread = HandlerThread("BlinkCareDistanceThread").apply { start() }
         cameraThread = thread
         cameraHandler = Handler(thread.looper)
@@ -548,5 +616,10 @@ class DistanceMonitorController(
         cameraThread?.quitSafely()
         cameraThread = null
         cameraHandler = null
+    }
+
+    companion object {
+        private const val CAPTURE_TIMEOUT_MS = 3000L
+        private const val STALL_WATCHDOG_MS = 5000L
     }
 }

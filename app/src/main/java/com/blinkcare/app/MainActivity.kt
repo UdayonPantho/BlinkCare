@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private var hasNotificationPermission by mutableStateOf(true)
     private var hasOverlayPermission by mutableStateOf(true)
     private var hasCameraPermission by mutableStateOf(false)
+    private var isBatteryUnrestricted by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -198,6 +200,7 @@ class MainActivity : ComponentActivity() {
                                         needsNotificationPermission = !hasNotificationPermission,
                                         needsOverlayPermission = (settings.autoOpenOnReminder || settings.distanceMonitorEnabled) && !hasOverlayPermission,
                                         needsCameraPermission = settings.distanceMonitorEnabled && !hasCameraPermission,
+                                        needsBatteryExemption = !isBatteryUnrestricted,
                                         onRequestNotificationPermission = {
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -207,6 +210,7 @@ class MainActivity : ComponentActivity() {
                                         onRequestCameraPermission = {
                                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                         },
+                                        onRequestBatteryExemption = { openBatteryExemptionSettings() },
                                         onStartTracking = {
                                             if (!hasNotificationPermission &&
                                                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -342,6 +346,22 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+        val powerManager = getSystemService(PowerManager::class.java)
+        isBatteryUnrestricted = powerManager?.isIgnoringBatteryOptimizations(packageName) ?: true
+    }
+
+    private fun openBatteryExemptionSettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        }
     }
 
     private fun openOverlaySettings() {
