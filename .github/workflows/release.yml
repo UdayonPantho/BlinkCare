@@ -1,4 +1,4 @@
-name: Build & Publish Android Release
+name: Build & Publish Android + Windows Release
 
 on:
   push:
@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v1.3.1)'
+        description: 'Release tag to publish (e.g. v1.4.0)'
         required: true
-        default: 'v1.3.1'
+        default: 'v1.4.0'
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
-    name: Test, Build Release APKs & Publish
+  build-android:
+    name: Test & Build Android APKs
     runs-on: ubuntu-latest
 
     steps:
@@ -32,10 +32,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
+      - name: Run Android unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Decode release keystore (if configured)
+      - name: Decode Android release keystore (if configured)
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -43,12 +43,9 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
             echo "path=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_OUTPUT"
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build optimized Release APKs
+      - name: Build optimized Android Release APKs
         env:
           KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -56,8 +53,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
 
-      - name: Prepare named APK assets
-        id: assets
+      - name: Prepare Android APK artifacts
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
@@ -65,50 +61,134 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           fi
-          mkdir -p "$RUNNER_TEMP/release-assets"
+          mkdir -p "$RUNNER_TEMP/android-assets"
 
           ARM64_APK=$(find app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           UNIVERSAL_APK=$(find app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
 
           if [ -n "$ARM64_APK" ]; then
-            cp "$ARM64_APK" "$RUNNER_TEMP/release-assets/BlinkCare-${TAG}-arm64.apk"
+            cp "$ARM64_APK" "$RUNNER_TEMP/android-assets/BlinkCare-${TAG}-arm64.apk"
           fi
           if [ -n "$UNIVERSAL_APK" ]; then
-            cp "$UNIVERSAL_APK" "$RUNNER_TEMP/release-assets/BlinkCare-${TAG}-universal.apk"
+            cp "$UNIVERSAL_APK" "$RUNNER_TEMP/android-assets/BlinkCare-${TAG}-universal.apk"
+          fi
+          ls -lh "$RUNNER_TEMP/android-assets"
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: ${{ runner.temp }}/android-assets/*.apk
+
+  build-windows:
+    name: Test & Build Windows Desktop EXEs
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Run desktop unit tests
+        working-directory: desktop
+        run: npm test
+
+      - name: Build Windows Installer & Portable EXE
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build:win
+
+      - name: Prepare Windows EXE artifacts
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          fi
+          mkdir -p "$RUNNER_TEMP/windows-assets"
+
+          SETUP_EXE=$(find desktop/dist -maxdepth 1 -name "*Setup*.exe" | head -n 1)
+          PORTABLE_EXE=$(find desktop/dist -maxdepth 1 -name "*Portable*.exe" | head -n 1)
+
+          if [ -n "$SETUP_EXE" ]; then
+            cp "$SETUP_EXE" "$RUNNER_TEMP/windows-assets/BlinkCare-Setup-${TAG}.exe"
+          fi
+          if [ -n "$PORTABLE_EXE" ]; then
+            cp "$PORTABLE_EXE" "$RUNNER_TEMP/windows-assets/BlinkCare-Portable-${TAG}.exe"
+          fi
+          ls -lh "$RUNNER_TEMP/windows-assets"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exes
+          path: ${{ runner.temp }}/windows-assets/*.exe
+
+  publish-release:
+    name: Publish Unified GitHub Release
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apks
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Download Windows EXEs
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exes
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
           fi
 
           ls -lh "$RUNNER_TEMP/release-assets"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release with APKs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.assets.outputs.tag }}
-          SIGNED: ${{ steps.keystore.outputs.configured }}
-        run: |
-          SIGN_NOTE="Signed with project release keystore."
-          if [ "$SIGNED" != "true" ]; then
-            SIGN_NOTE="Built automatically via GitHub Actions (add KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD secrets for a custom release key)."
-          fi
+          NOTES="## BlinkCare ${TAG} (Windows Desktop + Android)
 
-          NOTES="## BlinkCare ${TAG} (Android)
+          ### Windows Desktop Downloads
+          - **Installer (Recommended)**: \`BlinkCare-Setup-${TAG}.exe\` — installs BlinkCare with Start Menu & Desktop shortcuts and auto-start in system tray
+          - **Portable**: \`BlinkCare-Portable-${TAG}.exe\` — double-click and run directly without installing
 
-          - **Recommended download**: \`BlinkCare-${TAG}-arm64.apk\` (smaller, optimized for modern Android phones)
-          - **Universal download**: \`BlinkCare-${TAG}-universal.apk\` (all Android devices, API 26+)
+          ### Android Downloads
+          - **Recommended (modern phones)**: \`BlinkCare-${TAG}-arm64.apk\` (~14 MB)
+          - **Universal (all Android 8.0+ devices)**: \`BlinkCare-${TAG}-universal.apk\` (~38 MB)
 
-          ### Features
-          - Active screen-on timer (default 15 min) with auto-pause when screen is off
-          - Automatic **Time to blink 👀** prompt with Start, Snooze 5 min, and Skip
-          - Guided **60-second 4-stage break** (Slow blinks 15s, Squeeze blinks 15s, Far focus 20s, Eye circles 10s)
-          - **Always-on 20-inch viewing distance guard** (100% on-device, zero photos saved)
-          - Quick pause modes for **Driving**, **Gaming**, and **Meetings**
+          ### Highlights (Android & Windows)
+          - Active screen-time tracking (default 15 min) that auto-pauses when idle/screen-off and auto-resets after a break
+          - Automatically opens **Time to blink 👀** over other apps with **Start 60s Break**, **Snooze 5 min**, and **Skip**
+          - Guided **60-second 4-stage break**: Slow blinks (15s), Squeeze blinks (15s), Far focus 20 ft (20s), and Eye circles (10s)
+          - **Always-on 20-inch viewing distance monitor** (100% on-device — zero photos saved) with live distance gauge, calibration, and floating warning pill
+          - Quick pause modes (**Meeting / Gaming / Presentation / Driving**) and 7-day blink streak stats"
 
-          _${SIGN_NOTE}_"
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$RUNNER_TEMP"/release-assets/*.apk --clobber
+          if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP"/release-assets/* -R "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "$TAG" "$RUNNER_TEMP"/release-assets/*.apk \
+            gh release create "$TAG" "$RUNNER_TEMP"/release-assets/* \
+              -R "${GITHUB_REPOSITORY}" \
               --title "BlinkCare ${TAG}" \
               --notes "$NOTES"
           fi

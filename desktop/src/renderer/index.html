@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlinkCare Desktop</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <main class="content">
+      <!-- HOME TAB -->
+      <section id="tab-home" class="tab-panel active">
+        <div class="header-row">
+          <div>
+            <h1>BlinkCare</h1>
+            <div id="homeSubtitle" class="subtitle">Every 15 min · Keep 20+ in away</div>
+          </div>
+          <div id="statusPill" class="status-pill">
+            <span class="dot"></span>
+            <span id="statusLabel">Tracking</span>
+          </div>
+        </div>
+
+        <div id="pauseBanner" class="banner hidden">
+          <div>
+            <strong id="pauseBannerTitle">Paused</strong>
+            <div id="pauseBannerSub" style="font-size:12px;opacity:0.85;"></div>
+          </div>
+          <button id="resumeBannerBtn" class="btn-primary btn-sm">Resume</button>
+        </div>
+
+        <div id="autoResetBanner" class="banner hidden">
+          <span>Welcome back! Your timer reset automatically after your away break.</span>
+        </div>
+
+        <!-- Countdown Ring -->
+        <div class="card dial-card">
+          <div class="dial-wrap">
+            <svg class="dial-svg" width="196" height="196" viewBox="0 0 196 196">
+              <circle cx="98" cy="98" r="84" fill="none" stroke="var(--surface-2)" stroke-width="12" />
+              <circle
+                id="dialProgressCircle"
+                cx="98" cy="98" r="84"
+                fill="none"
+                stroke="var(--primary)"
+                stroke-width="12"
+                stroke-linecap="round"
+                stroke-dasharray="527.78"
+                stroke-dashoffset="527.78"
+              />
+            </svg>
+            <div class="dial-center">
+              <div style="font-size:18px;">👁️</div>
+              <div id="dialTime" class="dial-time">15:00</div>
+              <div id="dialSub" class="dial-sub">Active 00:00 / 15:00</div>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button id="togglePauseBtn" class="btn-tonal">Pause</button>
+            <button id="resetTimerBtn" class="btn-outline">Reset</button>
+          </div>
+
+          <div id="idleHint" class="subtitle" style="text-align:center;font-size:11.5px;">
+            Counts active PC time only · auto-resets after 3m idle or locked.
+          </div>
+        </div>
+
+        <!-- 20-Inch Viewing Distance Monitor Card -->
+        <div id="distanceCard" class="card">
+          <div class="dist-header">
+            <div>
+              <div id="distTitle" class="dist-title">Monitoring 20"+ Distance</div>
+              <div id="distDetail" class="dist-detail">Checking webcam on-device · no photos saved</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="calibrate20Btn" class="btn-tonal btn-sm" title="Sit at 20 inches and click to calibrate your webcam">Calibrate 20"</button>
+              <button id="checkDistBtn" class="btn-outline btn-sm" title="Check distance now">↻</button>
+            </div>
+          </div>
+          <div id="distGaugeWrap" class="hidden">
+            <div class="gauge-track">
+              <div id="distGaugeFill" class="gauge-fill" style="width:70%;"></div>
+            </div>
+            <div class="gauge-labels">
+              <span style="color:var(--coral);">Too close</span>
+              <span id="distTargetLabel" style="color:var(--primary);font-weight:600;">Target: 20"+</span>
+              <span>36"</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Pause Modes -->
+        <div class="card">
+          <h2>Quick Pause Modes</h2>
+          <div class="chip-row">
+            <button class="chip pause-mode-chip" data-reason="MEETING">📅 Meeting</button>
+            <button class="chip pause-mode-chip" data-reason="GAMING">🎮 Gaming</button>
+            <button class="chip pause-mode-chip" data-reason="PRESENTATION">🖥️ Presentation</button>
+          </div>
+        </div>
+
+        <!-- 60-Second Guided Break CTA -->
+        <div id="startBreakCard" class="card cta">
+          <div style="display:flex;align-items:center;gap:14px;">
+            <div style="font-size:26px;">👀</div>
+            <div>
+              <div id="breakCtaTitle" style="font-size:15.5px;font-weight:700;">60-Second BlinkCare Break</div>
+              <div style="font-size:12.5px;opacity:0.86;margin-top:3px;">
+                1. Slow blinks (15s) · 2. Squeeze (15s) · 3. Far focus (20s) · 4. Eye circles (10s)
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Today Summary -->
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-label">Today</div>
+            <div id="homeTodaySessions" class="metric-val">0/8</div>
+            <div class="metric-sub">breaks</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Streak</div>
+            <div id="homeStreak" class="metric-val">0d</div>
+            <div id="homeBestStreak" class="metric-sub">best 0d</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Screen</div>
+            <div id="homeScreenTime" class="metric-val">0s</div>
+            <div class="metric-sub">active today</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STATS TAB -->
+      <section id="tab-stats" class="tab-panel">
+        <h1>Blink Streak &amp; Stats</h1>
+        <div class="streak-grid">
+          <div class="card" style="background:var(--primary-container);color:var(--on-primary-container);border-color:transparent;">
+            <div style="font-size:22px;">🔥</div>
+            <div id="statsCurrentStreak" style="font-size:24px;font-weight:700;margin-top:4px;">0 days</div>
+            <div style="font-size:12.5px;opacity:0.85;">Current Streak</div>
+          </div>
+          <div class="card">
+            <div style="font-size:22px;">🏆</div>
+            <div id="statsBestStreak" style="font-size:24px;font-weight:700;margin-top:4px;">0 days</div>
+            <div class="subtitle">Best Streak</div>
+          </div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-label">Breaks Today</div>
+            <div id="statsTodaySessions" class="metric-val">0/8</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Blinks Done</div>
+            <div id="statsTodayBlinks" class="metric-val">0</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Screen Today</div>
+            <div id="statsTodayScreen" class="metric-val">0s</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="header-row">
+            <h2>Last 7 Days</h2>
+            <span id="statsGoalLabel" class="subtitle">Goal: 8 / day</span>
+          </div>
+          <div id="weeklyChart" class="chart-bars"></div>
+        </div>
+
+        <div class="card">
+          <h2>Recent Blink Breaks</h2>
+          <div id="recentSessionsList" style="margin-top:8px;"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS TAB -->
+      <section id="tab-settings" class="tab-panel">
+        <h1>Settings</h1>
+
+        <div class="card">
+          <div class="header-row">
+            <h2>Reminder Interval</h2>
+            <strong id="intervalValLabel" style="color:var(--primary);">15 min</strong>
+          </div>
+          <input id="intervalSlider" type="range" min="1" max="60" value="15" />
+          <div class="chip-row" id="intervalChips">
+            <button class="chip" data-interval="10">10m</button>
+            <button class="chip" data-interval="15">15m</button>
+            <button class="chip" data-interval="20">20m</button>
+            <button class="chip" data-interval="30">30m</button>
+            <button class="chip" data-interval="45">45m</button>
+            <button class="chip" data-interval="60">60m</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>20-Inch Viewing Distance Monitor</h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Always monitor eye-to-screen distance</div>
+              <div class="setting-sub">Checks via webcam 100% on-device; warns if closer than target</div>
+            </div>
+            <label class="toggle">
+              <input id="distEnabledToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="divider"></div>
+          <div class="header-row">
+            <span class="setting-title">Minimum safe distance</span>
+            <strong id="minDistLabel" style="color:var(--primary);">20"</strong>
+          </div>
+          <input id="minDistSlider" type="range" min="14" max="30" value="20" />
+          <div class="chip-row" id="minDistChips">
+            <button class="chip" data-dist="16">16"</button>
+            <button class="chip" data-dist="18">18"</button>
+            <button class="chip" data-dist="20">20"</button>
+            <button class="chip" data-dist="22">22"</button>
+            <button class="chip" data-dist="24">24"</button>
+          </div>
+
+          <div class="divider"></div>
+          <div class="setting-title">Check frequency</div>
+          <div class="chip-row" id="distFreqChips">
+            <button class="chip" data-freq="2">Every 2s</button>
+            <button class="chip" data-freq="3">Every 3s</button>
+            <button class="chip" data-freq="5">Every 5s</button>
+          </div>
+
+          <div class="divider"></div>
+          <div class="header-row">
+            <span class="setting-title">Calibration offset</span>
+            <strong id="calibOffsetLabel" style="color:var(--primary);">0"</strong>
+          </div>
+          <input id="calibOffsetSlider" type="range" min="-6" max="6" value="0" />
+
+          <div class="setting-row" style="margin-top:6px;">
+            <div>
+              <div class="setting-title">Release webcam between checks</div>
+              <div class="setting-sub">Lets Zoom/Teams/Meet use your camera freely</div>
+            </div>
+            <label class="toggle">
+              <input id="releaseCamToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="btn-row" style="margin-top:8px;">
+            <button id="settingsCalibrateBtn" class="btn-tonal">Calibrate at 20 Inches</button>
+            <button id="resetCalibBtn" class="btn-outline">Reset Calibration</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Auto-Open &amp; Gentle Alerts</h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Open BlinkCare automatically when time is up</div>
+              <div class="setting-sub">Pops open "Time to blink 👀" over other apps</div>
+            </div>
+            <label class="toggle">
+              <input id="autoOpenToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Gentle chime sound</div>
+              <div class="setting-sub">Soft bell for breaks and too-close distance nudges</div>
+            </div>
+            <label class="toggle">
+              <input id="soundToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="divider"></div>
+          <div class="btn-row" style="flex-direction:column;">
+            <button id="testAutoOpen5sBtn" class="btn-tonal">Test Auto-Open in 5s (Hides to Tray)</button>
+            <button id="testPromptNowBtn" class="btn-outline">Preview "Time to blink 👀" Now</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Smart Idle, Goal &amp; Startup</h2>
+          <div class="header-row">
+            <span class="setting-title">Daily breaks goal</span>
+            <strong id="dailyGoalLabel" style="color:var(--primary);">8 / day</strong>
+          </div>
+          <input id="dailyGoalSlider" type="range" min="2" max="20" value="8" />
+
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Reset timer after idle / screen lock</div>
+              <div id="idleResetSub" class="setting-sub">Resets after 3+ min away from your PC</div>
+            </div>
+            <label class="toggle">
+              <input id="resetIdleToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="chip-row" id="idleResetChips">
+            <button class="chip" data-idle="2">2m away</button>
+            <button class="chip" data-idle="3">3m away</button>
+            <button class="chip" data-idle="5">5m away</button>
+            <button class="chip" data-idle="10">10m away</button>
+          </div>
+
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Start automatically with Windows</div>
+              <div class="setting-sub">Runs quietly in the system tray at login</div>
+            </div>
+            <label class="toggle">
+              <input id="autoStartToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="divider"></div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Dark mode</div>
+              <div class="setting-sub">Low-glare eye-friendly interface</div>
+            </div>
+            <label class="toggle">
+              <input id="darkModeToggle" type="checkbox" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="nav-bar">
+      <button class="nav-btn active" data-tab="home"><span>👁️</span><span>Home</span></button>
+      <button class="nav-btn" data-tab="stats"><span>📊</span><span>Stats</span></button>
+      <button class="nav-btn" data-tab="settings"><span>⚙️</span><span>Settings</span></button>
+    </nav>
+  </div>
+
+  <!-- FULLSCREEN "TIME TO BLINK" PROMPT OVERLAY -->
+  <div id="promptOverlay" class="full-overlay hidden">
+    <div style="flex:0.4;"></div>
+    <canvas id="promptEyeCanvas" width="210" height="210"></canvas>
+    <h1 style="margin-top:12px;">Time to blink 👀</h1>
+    <p id="promptSub" class="subtitle" style="text-align:center;margin-top:8px;max-width:340px;">
+      You've used your computer for 15 minutes. Take a quick 60-second BlinkCare break to refresh your eyes.
+    </p>
+    <div class="card" style="width:100%;margin-top:18px;font-size:13px;line-height:1.6;">
+      <strong>60-Second Break Routine</strong>
+      <div style="color:var(--muted);margin-top:4px;">
+        1. Slow blinks (15s) · 5 gentle blinks<br />
+        2. Squeeze blinks (15s) · light 2s squeeze<br />
+        3. Far focus (20s) · look 20 ft (6 m) away<br />
+        4. Eye circles (10s) · once each direction
+      </div>
+    </div>
+    <div style="flex:1;"></div>
+    <button id="promptStartBtn" class="btn-primary" style="width:100%;padding:14px;font-size:15px;">Start 60s Break</button>
+    <div class="btn-row" style="margin-top:10px;">
+      <button id="promptSnoozeBtn" class="btn-tonal">Snooze 5 min</button>
+      <button id="promptSkipBtn" class="btn-outline">Skip</button>
+    </div>
+  </div>
+
+  <!-- FULLSCREEN 60-SECOND 4-STAGE BREAK OVERLAY -->
+  <div id="exerciseOverlay" class="full-overlay hidden">
+    <div class="header-row" style="width:100%;">
+      <div>
+        <h2>60-Second BlinkCare Break</h2>
+        <div id="exerciseTotalLeft" class="subtitle" style="color:var(--primary);">60s remaining</div>
+      </div>
+      <button id="exerciseCloseBtn" class="btn-outline btn-sm">✕</button>
+    </div>
+
+    <div id="stagePills" class="stage-pills"></div>
+
+    <div id="exerciseActiveBody" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;">
+      <canvas id="exerciseEyeCanvas" width="230" height="230"></canvas>
+      <h1 id="stageTitle" style="margin-top:8px;">1. Slow Blinks</h1>
+      <div id="stageRepBadge" class="subtitle" style="margin-top:4px;font-weight:600;">Rep 1 of 5 · 15s</div>
+      <div id="stageCue" class="cue-text">Close your eyes gently...</div>
+      <div class="gauge-track" style="width:80%;margin-top:14px;">
+        <div id="exerciseProgressFill" class="gauge-fill" style="width:0%;"></div>
+      </div>
+      <div id="stageInstructionCard" class="card" style="width:100%;margin-top:16px;text-align:center;font-size:13px;color:var(--muted);"></div>
+    </div>
+
+    <div id="exerciseDoneBody" class="hidden" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:12px;">
+      <div style="font-size:64px;">✅</div>
+      <h1>BlinkCare Break Complete!</h1>
+      <p id="exerciseDoneSub" class="subtitle" style="max-width:340px;">
+        Slow blinks, squeeze blinks, 20 ft far focus, and eye circles done. Your timer has been reset.
+      </p>
+    </div>
+
+    <div id="exerciseActiveControls" class="btn-row">
+      <button id="exercisePauseBtn" class="btn-outline">Pause</button>
+      <button id="exerciseNextBtn" class="btn-primary">Next Step</button>
+    </div>
+    <button id="exerciseDoneBtn" class="btn-primary hidden" style="width:100%;padding:14px;">Done</button>
+  </div>
+
+  <!-- PAUSE DURATION MODAL -->
+  <div id="pauseModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h2 id="pauseModalTitle">Pause for Meeting</h2>
+      <div class="subtitle">How long should blink &amp; distance reminders stay paused?</div>
+      <button class="btn-tonal pause-dur-btn" data-sec="1800">30 minutes</button>
+      <button class="btn-tonal pause-dur-btn" data-sec="3600">1 hour</button>
+      <button class="btn-tonal pause-dur-btn" data-sec="7200">2 hours</button>
+      <button class="btn-tonal pause-dur-btn" data-sec="0">Until I resume</button>
+      <button id="pauseModalCancel" class="btn-outline">Cancel</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Hidden video element for strictly in-memory on-device distance sampling -->
+  <video id="hiddenWebcam" autoplay playsinline muted style="display:none;width:640px;height:480px;"></video>
+
+  <script src="eyeCanvas.js"></script>
+  <script src="webcamMonitor.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
